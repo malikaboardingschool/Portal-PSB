@@ -349,6 +349,8 @@ details.kisi.langkah .body{display:flex;flex-direction:column;gap:12px;align-ite
 .steps-terang .pill{flex:none;font-size:.69rem}
 .steps-terang .pill.ok{color:var(--ok)} .steps-terang .pill.warn{color:var(--warn)}
 
+.hasil-nama{font-family:var(--display);font-size:1.25rem;font-weight:800;line-height:1.3;color:var(--ink);overflow-wrap:anywhere}
+
 /* Pelunasan (yang lulus): ringkas, fokus ke nomor rekening dan tombol unggah */
 .pelunasan{border-left:4px solid var(--emas)}
 .pelunasan-ringkas{font-size:.92rem}
@@ -876,7 +878,7 @@ const V = {
     const tulisStatus = T({ ok:'hasil_status_lulus', warn:'hasil_status_cadangan', bad:'hasil_status_tidak' }[kls]);
     return `
     <div class="head"><h1>${T('menu_hasil')}</h1><p>${T('hasil_pembuka_buka', { tanggal: fTgl(new Date(r.dibukaPada)) })}</p></div>
-    <div class="hasil ${kls}"><span class="label">${T('label_kode_registrasi')} <span class="mono">${esc(u.kode)}</span></span><div class="status">${tulisStatus}</div><p style="max-width:65ch">${psn}</p></div>
+    <div class="hasil ${kls}"><span class="label">${T('label_kode_registrasi')} <span class="mono">${esc(u.kode)}</span></span><div class="hasil-nama">${esc(u.nama)}</div><div class="status">${tulisStatus}</div><p style="max-width:65ch">${psn}</p></div>
     ${kls==='ok' ? pelunasan(r) : ''}`;
   },
 
