@@ -364,6 +364,9 @@ details.kisi.langkah .body{display:flex;flex-direction:column;gap:12px;align-ite
 .cara-bayar ol{margin:.4rem 0 0;padding-left:1.3rem;display:flex;flex-direction:column;gap:4px}
 .tombol-salin{font-size:.75rem;padding:.3rem .8rem;min-height:0}
 .pelunasan-catatan{font-size:.8rem;color:var(--muted)}
+.kwitansi{display:flex;flex-direction:column;gap:8px}
+.kwitansi img{width:100%;height:auto;border:1px solid var(--line);border-radius:.5rem}
+.kwitansi small{text-align:center;font-size:.76rem}
 .bukti-unggah{display:flex;flex-direction:column;gap:8px}
 .bukti-unggah small{text-align:center;font-size:.76rem}
 .btn-lebar{width:100%;justify-content:center;text-align:center;cursor:pointer}
@@ -592,6 +595,124 @@ function kartuHTML(a, info){
 
 </script>
 <script>
+/* Kwitansi pelunasan (PDF) untuk santri yang bukti bayarnya berstatus Diterima.
+   Dibuat seluruhnya di peramban: digambar di kanvas, lalu dibungkus menjadi PDF
+   satu halaman A5 mendatar. Tidak ada data yang dikirim ke layanan lain.
+
+   Yang tertulis hanya data dari server portal. Tanggal transfer tidak
+   diketahui portal, jadi yang dicantumkan tanggal bukti diunggah. */
+'use strict';
+
+/* 17000000 \u2192 "tujuh belas juta" */
+function terbilang(n){
+  const S = ['','satu','dua','tiga','empat','lima','enam','tujuh','delapan','sembilan','sepuluh','sebelas'];
+  const f = x => x < 12 ? S[x]
+    : x < 20 ? S[x-10] + ' belas'
+    : x < 100 ? S[Math.floor(x/10)] + ' puluh ' + f(x%10)
+    : x < 200 ? 'seratus ' + f(x-100)
+    : x < 1000 ? S[Math.floor(x/100)] + ' ratus ' + f(x%100)
+    : x < 2000 ? 'seribu ' + f(x-1000)
+    : x < 1e6 ? f(Math.floor(x/1000)) + ' ribu ' + f(x%1000)
+    : x < 1e9 ? f(Math.floor(x/1e6)) + ' juta ' + f(x%1e6)
+    : f(Math.floor(x/1e9)) + ' miliar ' + f(x%1e9);
+  return n > 0 ? f(n).replace(/\s+/g, ' ').trim() : '';
+}
+/* "Rp 17.000.000", "Rp17.000.000,-", "17.000.000,00" \u2192 17000000; 0 bila tidak terbaca. */
+function angkaRupiah(t){
+  const m = /^\s*(?:rp\.?)?\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(?:-+|0+))?\s*$/i.exec(String(t || ''));
+  const n = m ? Number(m[1].replace(/\./g, '')) : 0;
+  return n < 1e12 ? n : 0;
+}
+
+/* Isi kwitansi dari jawaban server, atau null bila belum berhak. */
+function isiKwitansi(d){
+  const h = d && d.hasil, p = h && h.pelunasan, b = h && h.bukti;
+  if(!h || !h.terbuka || h.status !== 'LULUS' || !b || b.status !== 'DITERIMA' || !p || !p.nominal) return null;
+  const ta = String(d.info.tahunAjaran || ''), n = angkaRupiah(p.nominal), kata = terbilang(n);
+  return {
+    lembaga: d.info.lembaga, tahunAjaran: ta, nominal: p.nominal,
+    nomor: ['PSB', ta.replace(/\s*\/\s*/g, '-'), d.peserta.kode].filter(Boolean).join('/'),
+    berkas: 'Kwitansi Pelunasan ' + d.peserta.kode + '.pdf',
+    baris: [
+      ['Telah diterima dari', 'Orang tua/wali dari ' + d.peserta.nama],
+      ['Kode registrasi', d.peserta.kode + '  \u00b7  Jenjang ' + d.peserta.jenjang],
+      ['Uang sejumlah', kata ? kata[0].toUpperCase() + kata.slice(1) + ' rupiah' : p.nominal],
+      ['Untuk pembayaran', 'Pelunasan biaya masuk santri baru' + (ta ? ' tahun ajaran ' + ta : '')],
+      p.rekening ? ['Dibayar melalui', [p.bank, p.rekening].filter(Boolean).join('  \u00b7  ')] : null,
+      b.waktu ? ['Bukti diunggah', fTgl(new Date(b.waktu))] : null,
+    ].filter(Boolean),
+  };
+}
+
+async function gambarKwitansi(k, alamatLogo){
+  const L = 1654, TG = 1165, NAVY = '#10265a', EMAS = '#e9a81f', ABU = '#4a5f8a', HIJAU = '#047857';
+  const J = '"Plus Jakarta Sans",system-ui,sans-serif', I = 'Inter,system-ui,sans-serif';
+  /* Huruf web dimuat dulu; bila gagal atau lama, dipakai huruf bawaan perangkat. */
+  try{ await Promise.race([Promise.all(['800 40px "Plus Jakarta Sans"','600 30px Inter','400 30px Inter'].map(f => document.fonts.load(f))), new Promise(r => setTimeout(r, 3000))]); }catch(e){}
+  const logo = await new Promise((ok, gagal) => { const g = new Image(); g.onload = () => ok(g); g.onerror = () => gagal(new Error('Logo tidak dapat dimuat. Coba lagi.')); g.src = alamatLogo; });
+  const kanvas = document.createElement('canvas'); kanvas.width = L; kanvas.height = TG;
+  const c = kanvas.getContext('2d');
+  const tulis = (t, x, y, huruf, warna, rata) => { c.font = huruf; c.fillStyle = warna; c.textAlign = rata || 'left'; c.fillText(t, x, y); };
+  /* Ukuran huruf dikecilkan sampai muat dalam lebar yang tersedia. */
+  const muat = (t, lebar, tebal, px, jenis) => { while(px > 16){ c.font = `${tebal} ${px}px ${jenis}`; if(c.measureText(t).width <= lebar) break; px--; } return `${tebal} ${px}px ${jenis}`; };
+
+  c.fillStyle = '#fff'; c.fillRect(0, 0, L, TG);
+  c.strokeStyle = NAVY; c.lineWidth = 6; c.strokeRect(36, 36, L-72, TG-72);
+  c.strokeStyle = EMAS; c.lineWidth = 2; c.strokeRect(50, 50, L-100, TG-100);
+  c.save(); c.globalAlpha = .05; c.drawImage(logo, L/2-300, 330, 600, 600); c.restore();
+
+  c.drawImage(logo, 92, 82, 180, 180);
+  tulis(k.lembaga, 300, 158, muat(k.lembaga, 780, 800, 42, J), NAVY);
+  tulis('Penerimaan Santri Baru' + (k.tahunAjaran ? ' \u00b7 Tahun Ajaran ' + k.tahunAjaran : ''), 300, 206, `400 27px ${I}`, ABU);
+  tulis('KWITANSI', L-96, 162, `800 58px ${J}`, NAVY, 'right');
+  tulis('No. ' + k.nomor, L-96, 206, `600 25px ${I}`, ABU, 'right');
+  c.fillStyle = NAVY; c.fillRect(92, 286, L-184, 4); c.fillStyle = EMAS; c.fillRect(92, 294, L-184, 3);
+
+  let y = 368;
+  for(const [label, isi] of k.baris){
+    tulis(label, 96, y, `400 29px ${I}`, ABU); tulis(':', 420, y, `400 29px ${I}`, ABU);
+    tulis(isi, 446, y, muat(isi, L-96-446, 600, 32, I), '#0b1e4b');
+    c.fillStyle = '#d9e4f5'; c.fillRect(446, y+18, L-96-446, 2);
+    y += 80;
+  }
+
+  c.fillStyle = '#fef8e8'; c.strokeStyle = EMAS; c.lineWidth = 3; c.beginPath(); c.rect(96, 880, 640, 120); c.fill(); c.stroke();
+  tulis(k.nominal, 416, 961, muat(k.nominal, 590, 800, 60, J), NAVY, 'center');
+  c.strokeStyle = HIJAU; c.lineWidth = 5; c.strokeRect(L-96-420, 880, 420, 120);
+  tulis('LUNAS', L-96-210, 943, `800 56px ${J}`, HIJAU, 'center');
+  tulis('Diverifikasi Panitia PSB', L-96-210, 981, `600 25px ${I}`, HIJAU, 'center');
+  tulis('Diterbitkan secara elektronik melalui Portal PSB setelah pembayaran diverifikasi panitia.', L/2, 1072, `400 23px ${I}`, ABU, 'center');
+  return kanvas.toDataURL('image/jpeg', 0.92);
+}
+
+/* PDF paling sederhana: satu halaman A5 mendatar berisi satu gambar JPEG. */
+function pdfDariJpeg(dataUrl, lebar, tinggi){
+  const biner = atob(dataUrl.split(',')[1]), W = 595.28, H = 419.53, isi = `q ${W} 0 0 ${H} 0 0 cm /G Do Q`;
+  let s = '%PDF-1.4\n'; const letak = [];
+  [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Resources<</XObject<</G 4 0 R>>>>/Contents 5 0 R>>`,
+    `<</Type/XObject/Subtype/Image/Width ${lebar}/Height ${tinggi}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${biner.length}>>\nstream\n${biner}\nendstream`,
+    `<</Length ${isi.length}>>\nstream\n${isi}\nendstream`,
+  ].forEach((o, i) => { letak.push(s.length); s += `${i+1} 0 obj\n${o}\nendobj\n`; });
+  const awal = s.length;
+  s += `xref\n0 6\n0000000000 65535 f \n${letak.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${awal}\n%%EOF\n`;
+  return new Blob([Uint8Array.from(s, h => h.charCodeAt(0))], { type: 'application/pdf' });
+}
+
+async function unduhKwitansi(d, alamatLogo){
+  const k = isiKwitansi(d);
+  if(!k) throw new Error('Kwitansi belum tersedia.');
+  const gambar = await gambarKwitansi(k, alamatLogo);
+  const alamat = URL.createObjectURL(pdfDariJpeg(gambar, 1654, 1165));
+  const a = document.createElement('a'); a.href = alamat; a.download = k.berkas; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(alamat), 60000);
+  return gambar;
+}
+
+</script>
+<script>
 /* Portal calon santri. Seluruh data datang dari server (Apps Script); halaman
    ini tidak menyimpan data peserta \u2014 yang disimpan di peramban hanya token
    sesi dan daftar pengumuman yang sudah dibaca.
@@ -606,6 +727,7 @@ let D = null;            // jawaban server terakhir: peserta, hasil, tahap, info
 let selisih = 0;         // jam server \u2212 jam perangkat (ms), agar hitung mundur tidak ikut jam ponsel yang keliru
 let filterKat = '', editKartu = false, pesan = '', galat = '', sibuk = false, fotoBaru = '';
 let buktiBaru = null;     // bukti pembayaran yang dipilih, belum dikirim: {data, nama, gambar}
+let kwitansi = '';        // gambar kwitansi yang terakhir dibuat, untuk pratinjau
 
 /* [id halaman, kunci teks nama menunya] */
 const MENU = [['beranda','menu_beranda'],['tahapan','menu_tahapan'],['kisi','menu_kisi'],['jadwal','menu_jadwal'],['kartu','menu_kartu'],['hasil','menu_hasil'],['ulang','menu_ulang'],['datang','menu_datang'],['pengumuman','menu_pengumuman']];
@@ -661,7 +783,7 @@ $('loginForm').addEventListener('submit', async e => {
 
 $('logout').addEventListener('click', keluar);
 function keluar(){
-  simpanan.set(KUNCI_TOKEN, null); D = null; editKartu = false; fotoBaru = ''; buktiBaru = null;
+  simpanan.set(KUNCI_TOKEN, null); D = null; editKartu = false; fotoBaru = ''; buktiBaru = null; kwitansi = '';
   $('app').hidden = true; $('login').hidden = false;
   history.replaceState(null, '', location.pathname + location.search); window.scrollTo(0,0);
 }
@@ -734,6 +856,8 @@ function pelunasan(r){
       ${st ? `<div class="bukti-status ${st[0]}"><p>${T(st[2])}</p>
         ${wkt ? `<small>${T('bukti_diunggah', { tanggal: fTgl(wkt), jam: fJam(wkt) })}${bk.jenis ? ' \u00b7 ' + esc(bk.jenis) : ''}</small>` : ''}
         ${bk.catatan ? `<p><b>${T('bukti_catatan_panitia', { catatan: bk.catatan })}</b></p>` : ''}</div>
+        ${isiKwitansi(D) ? `<div class="kwitansi"><button type="button" class="btn btn-lebar" data-act="kwitansi">Unduh kwitansi (PDF)</button>
+          ${kwitansi ? `<img src="${kwitansi}" alt="Kwitansi pelunasan"><small class="muted">Bila berkas PDF tidak terunduh, tekan lama gambar kwitansi ini lalu simpan.</small>` : ''}</div>` : ''}
         <p class="taut-lanjut"><a href="#ulang">${T('hasil_ulang_taut')} \u2192</a></p>` : ''}
       ${!bolehUnggah ? (bk ? '' : `<p class="catatan">${T('bukti_ditutup')}</p>`) : `
         <div class="bukti-unggah">
@@ -931,6 +1055,7 @@ $('view').addEventListener('click', e => {
     navigator.clipboard?.writeText(b.dataset.key).then(() => { b.textContent = Tp('tombol_tersalin'); setTimeout(() => { b.textContent = tulisan; }, 2000); }).catch(() => {});
     return;
   }
+  if(act === 'kwitansi') return;   // ditangani tersendiri di bawah
   if(act === 'kat') filterKat = b.dataset.key;
   else if(act === 'kartu-edit'){ editKartu = true; fotoBaru = ''; }
   else if(act === 'kartu-batal'){ editKartu = false; fotoBaru = ''; }
@@ -971,6 +1096,18 @@ async function siapkanBukti(berkas){
   if(data.length > 6.5e6) data = k.toDataURL('image/jpeg', 0.6);
   return { data, nama: berkas.name, gambar: true };
 }
+
+/* Logo diambil dari gambar yang sudah ada di halaman: berlaku untuk versi
+   berkas terpisah maupun versi satu berkas (logo tertanam). */
+$('view').addEventListener('click', async e => {
+  const t = e.target.closest('[data-act="kwitansi"]');
+  if(!t || t.disabled) return;
+  t.disabled = true; t.textContent = 'Menyiapkan kwitansi\u2026';
+  const milik = D;
+  try{ const g = await unduhKwitansi(milik, document.querySelector('.top .logo-b img').src); if(D && D.peserta.kode === milik.peserta.kode) kwitansi = g; }
+  catch(err){ galat = err.message || 'Kwitansi tidak dapat dibuat. Coba lagi.'; }
+  render();
+});
 
 $('view').addEventListener('change', async e => {
   if(e.target.id === 'f_bukti'){
