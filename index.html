@@ -392,6 +392,14 @@ details.kisi.langkah .body{display:flex;flex-direction:column;gap:12px;align-ite
   .jadwal-tbl td.kosong{display:none}
 }
 
+/* Pop-up pengingat pelunasan (yang lulus) */
+.pengingat{width:min(420px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto;padding:22px 20px;border:0;border-top:5px solid var(--emas);border-radius:1.25rem;background:var(--surface);color:var(--ink);box-shadow:var(--shadow-naik)}
+.pengingat::backdrop{background:rgb(6 18 47 / .6)}
+.pengingat ol{list-style:none;counter-reset:ingat;margin:14px 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.pengingat li{counter-increment:ingat;display:grid;grid-template-columns:auto 1fr;column-gap:10px;padding:12px;border-radius:.85rem;background:var(--emas-soft);border:1px solid var(--emas-line);font-size:.92rem;line-height:1.5}
+.pengingat li::before{content:counter(ingat);grid-row:1/3;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--brand);color:var(--brand-ink);font-weight:700;font-size:.82rem}
+.pengingat .btn-ghost{margin-top:8px}
+
 </style>
 <style>
 /* Kartu peserta seleksi \002014 tegak, seukuran ID card (55 \0000d7 85 mm).
@@ -784,12 +792,51 @@ $('loginForm').addEventListener('submit', async e => {
 $('logout').addEventListener('click', keluar);
 function keluar(){
   simpanan.set(KUNCI_TOKEN, null); D = null; editKartu = false; fotoBaru = ''; buktiBaru = null; kwitansi = '';
+  sudahDiingatkan = false; tutupPengingat();
   $('app').hidden = true; $('login').hidden = false;
   history.replaceState(null, '', location.pathname + location.search); window.scrollTo(0,0);
 }
 
 function terima(j){ D = j; pakaiTeks(j.teks); selisih = new Date(j.sekarang).getTime() - Date.now(); }
-function bukaPortal(){ $('login').hidden = true; $('app').hidden = false; render(); window.scrollTo(0,0); }
+function bukaPortal(){ $('login').hidden = true; $('app').hidden = false; render(); window.scrollTo(0,0); ingatkanPelunasan(); }
+
+/* Pop-up pengingat pelunasan: hanya bagi yang lulus dan belum mengirim bukti
+   (atau buktinya ditolak). Muncul sekali setiap portal dibuka, bukan setiap
+   halaman digambar ulang. Batas waktunya dari lembar "Pelunasan"; setelah
+   lewat, tinggal pengingat unggah bukti yang tampil. */
+let sudahDiingatkan = false;
+function isiPengingat(d, sekarang){
+  const h = d && d.hasil, p = h && h.pelunasan;
+  if(!h || !h.terbuka || h.status !== 'LULUS' || !p || (h.bukti && h.bukti.status !== 'DITOLAK')) return [];
+  const batas = p.batas ? new Date(p.batas) : null, butir = [];
+  if(batas && sekarang <= batas) butir.push(['Belum melakukan pelunasan?', `Mohon segera melakukan pembayaran. Batas akhirnya ${fHariTgl(batas)} pukul ${fJam(batas)} WIB. Jika melewati waktu tersebut, mohon maaf, akan dianggap mengundurkan diri dan kuota yang tersedia akan dialihkan kepada calon santri peringkat berikutnya.`]);
+  if(p.terimaBukti) butir.push(['Sudah melakukan pelunasan?', h.bukti
+    ? 'Bukti pembayaran sebelumnya belum dapat diterima. Mohon segera unggah bukti transfer yang benar agar kwitansi pelunasan bisa diunduh.'
+    : 'Mohon segera unggah bukti transfer agar bisa diperiksa panitia dan kwitansi pelunasan bisa diunduh.']);
+  return butir;
+}
+function tutupPengingat(){ const el = $('pengingat'); if(el){ if(el.open) el.close(); el.remove(); } }
+function ingatkanPelunasan(){
+  if(sudahDiingatkan || sibuk || buktiBaru) return;
+  const butir = isiPengingat(D, now()), el = document.createElement('dialog');
+  if(!butir.length || !el.showModal) return;
+  sudahDiingatkan = true;
+  el.id = 'pengingat'; el.className = 'pengingat'; el.setAttribute('aria-labelledby', 'pengingatJudul');
+  el.innerHTML = `<h2 id="pengingatJudul">Pengingat Pelunasan</h2>
+    <p class="muted">Untuk orang tua/wali Ananda <b>${esc(D.peserta.nama)}</b></p>
+    <ol>${butir.map(([judul, isi]) => `<li><b>${esc(judul)}</b><span>${esc(isi)}</span></li>`).join('')}</ol>
+    <button type="button" class="btn btn-lebar" data-ingat="buka">Buka halaman pelunasan</button>
+    <button type="button" class="btn-ghost btn-lebar" data-ingat="tutup">Nanti saja</button>`;
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-ingat]');
+    if(!b && e.target !== el) return;              // e.target === el: latar gelap di luar kotak
+    tutupPengingat();
+    if(!b || b.dataset.ingat !== 'buka') return;
+    if(location.hash !== '#hasil'){ history.pushState(null, '', '#hasil'); render(); }
+    $('formBukti')?.scrollIntoView({ block:'start' });
+  });
+  document.body.appendChild(el); el.showModal();
+}
 
 /* ================= BAGIAN BERSAMA ================= */
 const isiTempat = (s, a) => String(s).replaceAll('{ruang}', a.ruang ? 'Ruang ' + a.ruang : '').replaceAll('{sisi}', String(a.jk).toLowerCase());
@@ -1212,7 +1259,7 @@ async function segarkan(){
   try{
     const j = await panggil('data', { token });
     if(j.kedaluwarsa) return keluar();
-    if(j.ok){ terima(j); render(); }
+    if(j.ok){ terima(j); render(); ingatkanPelunasan(); }
   }catch(e){ /* tetap tampilkan data terakhir */ }
 }
 document.addEventListener('visibilitychange', () => { if(!document.hidden && D) segarkan(); });
@@ -1225,7 +1272,7 @@ document.addEventListener('visibilitychange', () => { if(!document.hidden && D) 
     $('view').innerHTML = '<div class="muat"></div>';
     try{
       const j = await panggil('data', { token });
-      if(j.ok){ terima(j); return render(); }
+      if(j.ok){ terima(j); render(); return ingatkanPelunasan(); }
     }catch(e){ galatLogin(e.message); }
     simpanan.set(KUNCI_TOKEN, null);
     $('app').hidden = true; $('login').hidden = false;
