@@ -364,6 +364,9 @@ details.kisi.langkah .body{display:flex;flex-direction:column;gap:12px;align-ite
 .cara-bayar ol{margin:.4rem 0 0;padding-left:1.3rem;display:flex;flex-direction:column;gap:4px}
 .tombol-salin{font-size:.75rem;padding:.3rem .8rem;min-height:0}
 .pelunasan-catatan{font-size:.8rem;color:var(--muted)}
+.sisa-bayar{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sisa-bayar span{display:flex;flex-direction:column;padding:10px 12px;border-radius:.75rem;background:var(--soft);font-size:.8rem;color:var(--muted)}
+.sisa-bayar b{font-family:var(--display);font-size:1.02rem;color:var(--ink)}
 .kwitansi{display:flex;flex-direction:column;gap:8px}
 .kwitansi img{width:100%;height:auto;border:1px solid var(--line);border-radius:.5rem}
 .kwitansi small{text-align:center;font-size:.76rem}
@@ -632,22 +635,39 @@ function angkaRupiah(t){
   return n < 1e12 ? n : 0;
 }
 
-/* Isi kwitansi dari jawaban server, atau null bila belum berhak. */
-function isiKwitansi(d){
+const tulisRupiah = n => 'Rp ' + String(n).replace(/\B(?=(\d{3})+$)/g, '.');
+
+/* Pembayaran yang sudah diverifikasi: [{ke, jumlah, total, sisa, waktu}].
+   Server lama tidak mengirim rinciannya; "Diterima" di sana berarti lunas penuh. */
+function daftarKwitansi(d){
   const h = d && d.hasil, p = h && h.pelunasan, b = h && h.bukti;
-  if(!h || !h.terbuka || h.status !== 'LULUS' || !b || b.status !== 'DITERIMA' || !p || !p.nominal) return null;
-  const ta = String(d.info.tahunAjaran || ''), n = angkaRupiah(p.nominal), kata = terbilang(n);
+  if(!h || !h.terbuka || h.status !== 'LULUS' || !p || !p.nominal || !b) return [];
+  if(Array.isArray(p.pembayaran) && p.pembayaran.length) return p.pembayaran;
+  if(b.status !== 'DITERIMA') return [];
+  const n = angkaRupiah(p.nominal);
+  return [{ ke:1, jumlah:n, total:n, sisa:0, waktu:b.waktu }];
+}
+/* Lunas dalam satu kali bayar: tidak perlu keterangan tahap. */
+const sekaliBayar = x => x.ke === 1 && !x.sisa;
+
+/* Isi kwitansi pembayaran ke-`ke` dari jawaban server, atau null bila belum berhak. */
+function isiKwitansi(d, ke = 1){
+  const x = daftarKwitansi(d).find(b => b.ke === ke);
+  if(!x) return null;
+  const p = d.hasil.pelunasan, ta = String(d.info.tahunAjaran || ''), penuh = sekaliBayar(x);
+  const nominal = x.jumlah ? tulisRupiah(x.jumlah) : p.nominal, kata = terbilang(x.jumlah), akhir = ta ? ' tahun ajaran ' + ta : '';
   return {
-    lembaga: d.info.lembaga, tahunAjaran: ta, nominal: p.nominal,
-    nomor: ['PSB', ta.replace(/\s*\/\s*/g, '-'), d.peserta.kode].filter(Boolean).join('/'),
-    berkas: 'Kwitansi Pelunasan ' + d.peserta.kode + '.pdf',
+    lembaga: d.info.lembaga, tahunAjaran: ta, nominal, ke, lunas: !x.sisa, sisa: tulisRupiah(x.sisa),
+    nomor: ['PSB', ta.replace(/\s*\/\s*/g, '-'), d.peserta.kode + (penuh ? '' : '-' + ke)].filter(Boolean).join('/'),
+    berkas: penuh ? 'Kwitansi Pelunasan ' + d.peserta.kode + '.pdf' : `Kwitansi ${d.peserta.kode} Tahap ${ke}.pdf`,
     baris: [
       ['Telah diterima dari', 'Orang tua/wali dari ' + d.peserta.nama],
       ['Kode registrasi', d.peserta.kode + '  \u00b7  Jenjang ' + d.peserta.jenjang],
-      ['Uang sejumlah', kata ? kata[0].toUpperCase() + kata.slice(1) + ' rupiah' : p.nominal],
-      ['Untuk pembayaran', 'Pelunasan biaya masuk santri baru' + (ta ? ' tahun ajaran ' + ta : '')],
+      ['Uang sejumlah', kata ? kata[0].toUpperCase() + kata.slice(1) + ' rupiah' : nominal],
+      ['Untuk pembayaran', penuh ? 'Pelunasan biaya masuk santri baru' + akhir : `Biaya masuk santri baru${akhir}, tahap ${ke}${x.sisa ? '' : ' (pelunasan)'}`],
+      penuh ? null : ['Total dibayar', `${tulisRupiah(x.total)} dari ${p.nominal}  \u00b7  Sisa ${x.sisa ? tulisRupiah(x.sisa) : 'tidak ada'}`],
       p.rekening ? ['Dibayar melalui', [p.bank, p.rekening].filter(Boolean).join('  \u00b7  ')] : null,
-      b.waktu ? ['Bukti diunggah', fTgl(new Date(b.waktu))] : null,
+      x.waktu ? ['Bukti diunggah', fTgl(new Date(x.waktu))] : null,
     ].filter(Boolean),
   };
 }
@@ -681,14 +701,16 @@ async function gambarKwitansi(k, alamatLogo){
     tulis(label, 96, y, `400 29px ${I}`, ABU); tulis(':', 420, y, `400 29px ${I}`, ABU);
     tulis(isi, 446, y, muat(isi, L-96-446, 600, 32, I), '#0b1e4b');
     c.fillStyle = '#d9e4f5'; c.fillRect(446, y+18, L-96-446, 2);
-    y += 80;
+    y += k.baris.length > 6 ? 72 : 80;
   }
 
   c.fillStyle = '#fef8e8'; c.strokeStyle = EMAS; c.lineWidth = 3; c.beginPath(); c.rect(96, 880, 640, 120); c.fill(); c.stroke();
   tulis(k.nominal, 416, 961, muat(k.nominal, 590, 800, 60, J), NAVY, 'center');
-  c.strokeStyle = HIJAU; c.lineWidth = 5; c.strokeRect(L-96-420, 880, 420, 120);
-  tulis('LUNAS', L-96-210, 943, `800 56px ${J}`, HIJAU, 'center');
-  tulis('Diverifikasi Panitia PSB', L-96-210, 981, `600 25px ${I}`, HIJAU, 'center');
+  /* LUNAS hanya bila tidak ada sisa; selebihnya nomor tahap dan sisanya. */
+  const cap = k.lunas ? HIJAU : '#a06210', kecil = k.lunas ? 'Diverifikasi Panitia PSB' : 'Belum lunas, sisa ' + k.sisa;
+  c.strokeStyle = cap; c.lineWidth = 5; c.strokeRect(L-96-420, 880, 420, 120);
+  tulis(k.lunas ? 'LUNAS' : 'TAHAP ' + k.ke, L-96-210, 943, `800 56px ${J}`, cap, 'center');
+  tulis(kecil, L-96-210, 981, muat(kecil, 390, 600, 25, I), cap, 'center');
   tulis('Diterbitkan secara elektronik melalui Portal PSB setelah pembayaran diverifikasi panitia.', L/2, 1072, `400 23px ${I}`, ABU, 'center');
   return kanvas.toDataURL('image/jpeg', 0.92);
 }
@@ -709,8 +731,8 @@ function pdfDariJpeg(dataUrl, lebar, tinggi){
   return new Blob([Uint8Array.from(s, h => h.charCodeAt(0))], { type: 'application/pdf' });
 }
 
-async function unduhKwitansi(d, alamatLogo){
-  const k = isiKwitansi(d);
+async function unduhKwitansi(d, alamatLogo, ke){
+  const k = isiKwitansi(d, ke);
   if(!k) throw new Error('Kwitansi belum tersedia.');
   const gambar = await gambarKwitansi(k, alamatLogo);
   const alamat = URL.createObjectURL(pdfDariJpeg(gambar, 1654, 1165));
@@ -882,29 +904,35 @@ function artikel(p){
    "Pelunasan"; status bukti dari lembar "Bukti Bayar". */
 function pelunasan(r){
   const p = r.pelunasan || { catatan: [] }, bk = r.bukti, batas = p.batas ? new Date(p.batas) : null;
-  const STATUS = { MENUNGGU:['warn','bukti_status_menunggu','bukti_ket_dicek'], DITERIMA:['ok','bukti_status_diterima','bukti_ket_diterima'], DITOLAK:['bad','bukti_status_ditolak','bukti_ket_ditolak'] };
+  const STATUS = { MENUNGGU:['warn','bukti_status_menunggu','bukti_ket_dicek'], DITERIMA:['ok','bukti_status_diterima','bukti_ket_diterima'], DITOLAK:['bad','bukti_status_ditolak','bukti_ket_ditolak'], DITERIMA_SEBAGIAN:['ok','bukti_status_diterima',''] };
   const st = bk ? STATUS[bk.status] || STATUS.MENUNGGU : null, wkt = bk && bk.waktu ? new Date(bk.waktu) : null;
+  /* Pembayaran bertahap: batasnya milik santri itu sendiri. Masa berlaku VA
+     tidak ditulis di sini karena mengikuti ketentuan bank, bukan batas pribadi. */
+  const tahapan = p.bertahap, batasnya = tahapan ? (tahapan.batas ? new Date(tahapan.batas) : null) : batas;
+  const kw = daftarKwitansi(D), akhirBayar = kw[kw.length - 1];
   /* Setelah bukti terkirim, tombol unggah disembunyikan; baru muncul lagi bila
      panitia menolak buktinya. */
-  const bolehUnggah = p.terimaBukti && (!bk || bk.status === 'DITOLAK');
+  const bolehUnggah = p.terimaBukti && (!bk || bk.status === 'DITOLAK' || bk.status === 'DITERIMA_SEBAGIAN');
   return `
     <form class="card stack pelunasan" id="formBukti" novalidate>
       <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><h2>${T('hasil_pelunasan_judul')}</h2>${st ? `<span class="pill ${st[0]}">${T(st[1])}</span>` : ''}</div>
-      ${p.nominal ? `<p class="pelunasan-ringkas">${batas ? TB('hasil_pelunasan_ringkas', { nominal: p.nominal, tanggal: fHariTgl(batas), jam: fJam(batas) }) : `<b>${esc(p.nominal)}</b>`}</p>` : ''}
+      ${p.nominal ? `<p class="pelunasan-ringkas">${batasnya ? TB('hasil_pelunasan_ringkas', { nominal: p.nominal, tanggal: fHariTgl(batasnya), jam: fJam(batasnya) }) : `<b>${esc(p.nominal)}</b>`}</p>` : ''}
+      ${tahapan ? '<p class="pelunasan-ringkas">Panitia menyetujui pembayaran bertahap. Unggah bukti setiap kali selesai membayar.</p>' : ''}
+      ${akhirBayar && akhirBayar.sisa ? `<div class="sisa-bayar"><span>Sudah dibayar<b>${esc(tulisRupiah(akhirBayar.total))}</b></span><span>Sisa<b>${esc(tulisRupiah(akhirBayar.sisa))}</b></span></div>` : ''}
       ${p.rekening ? `<div class="rekening-kotak">
         ${p.bank ? `<span class="rekening-bank">${esc(p.bank)}</span>` : ''}
         <div class="rekening-no"><b class="mono">${esc(p.rekening)}</b><button type="button" class="btn-ghost tombol-salin" data-act="salin" data-key="${esc(p.rekening)}">${T('tombol_salin')}</button></div>
         ${p.atasNama ? `<span class="rekening-an">${T('hasil_pelunasan_atas_nama', { nama: p.atasNama })}</span>` : ''}
-        ${batas ? `<span class="rekening-berlaku">${T('hasil_va_berlaku', { tanggal: fHariTgl(batas) })}</span>` : ''}
+        ${batas && !tahapan ? `<span class="rekening-berlaku">${T('hasil_va_berlaku', { tanggal: fHariTgl(batas) })}</span>` : ''}
       </div>` : ''}
       ${p.cara && p.cara.length ? `<div class="cara-bayar"><b>${T('hasil_cara_bayar')}</b><ol>${p.cara.map(c => `<li>${esc(c)}</li>`).join('')}</ol></div>` : ''}
       ${p.catatan.length ? `<p class="pelunasan-catatan">${p.catatan.map(esc).join(' ')}</p>` : ''}
       ${notis()}
-      ${st ? `<div class="bukti-status ${st[0]}"><p>${T(st[2])}</p>
+      ${st ? `<div class="bukti-status ${st[0]}"><p>${st[2] ? T(st[2]) : akhirBayar ? esc(`Pembayaran tahap ${akhirBayar.ke} sebesar ${tulisRupiah(akhirBayar.jumlah)} sudah diverifikasi panitia. Setelah pembayaran berikutnya, unggah buktinya di bawah ini.`) : ''}</p>
         ${wkt ? `<small>${T('bukti_diunggah', { tanggal: fTgl(wkt), jam: fJam(wkt) })}${bk.jenis ? ' \u00b7 ' + esc(bk.jenis) : ''}</small>` : ''}
         ${bk.catatan ? `<p><b>${T('bukti_catatan_panitia', { catatan: bk.catatan })}</b></p>` : ''}</div>
-        ${isiKwitansi(D) ? `<div class="kwitansi"><button type="button" class="btn btn-lebar" data-act="kwitansi">Unduh kwitansi (PDF)</button>
-          ${kwitansi ? `<img src="${kwitansi}" alt="Kwitansi pelunasan"><small class="muted">Bila berkas PDF tidak terunduh, tekan lama gambar kwitansi ini lalu simpan.</small>` : ''}</div>` : ''}
+        ${kw.length ? `<div class="kwitansi">${kw.map(x => `<button type="button" class="btn btn-lebar" data-act="kwitansi" data-key="${x.ke}">${sekaliBayar(x) ? 'Unduh kwitansi (PDF)' : `Kwitansi tahap ${x.ke} \u00b7 ${esc(tulisRupiah(x.jumlah)).replace(' ', '&nbsp;')}`}</button>`).join('')}
+          ${kwitansi ? `<img src="${kwitansi}" alt="Kwitansi pembayaran"><small class="muted">Bila berkas PDF tidak terunduh, tekan lama gambar kwitansi ini lalu simpan.</small>` : ''}</div>` : ''}
         <p class="taut-lanjut"><a href="#ulang">${T('hasil_ulang_taut')} \u2192</a></p>` : ''}
       ${!bolehUnggah ? (bk ? '' : `<p class="catatan">${T('bukti_ditutup')}</p>`) : `
         <div class="bukti-unggah">
@@ -1151,7 +1179,7 @@ $('view').addEventListener('click', async e => {
   if(!t || t.disabled) return;
   t.disabled = true; t.textContent = 'Menyiapkan kwitansi\u2026';
   const milik = D;
-  try{ const g = await unduhKwitansi(milik, document.querySelector('.top .logo-b img').src); if(D && D.peserta.kode === milik.peserta.kode) kwitansi = g; }
+  try{ const g = await unduhKwitansi(milik, document.querySelector('.top .logo-b img').src, Number(t.dataset.key)); if(D && D.peserta.kode === milik.peserta.kode) kwitansi = g; }
   catch(err){ galat = err.message || 'Kwitansi tidak dapat dibuat. Coba lagi.'; }
   render();
 });
